@@ -19,7 +19,7 @@
     .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
     label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 6px; }
     input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #334155; background: #020617; color: #fff; font-size: 14px; }
-    button { padding: 10px 16px; border-radius: 10px; border: none; cursor: pointer; font-weight: 600; font-size: 14px; }
+    button, a.btn-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; padding: 10px 16px; border-radius: 10px; border: none; cursor: pointer; font-weight: 600; font-size: 14px; }
     .btn-primary { background: #0ea5e9; color: #020617; }
     .btn-primary:hover { background: #38bdf8; }
     .btn-green { background: #059669; color: #fff; }
@@ -47,6 +47,9 @@
     th { background: #1e293b; color: #cbd5e1; font-size: 12px; }
     .review-item { background: #020617; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; margin-bottom: 10px; font-size: 13px; }
     .login-box { max-width: 420px; margin: 0 auto; }
+    .summary-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; background: #020617; border: 1px solid #1e293b; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+    .stats-pills { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+    .pill { background: #1e293b; color: #e2e8f0; padding: 5px 10px; border-radius: 8px; }
   </style>
 </head>
 <body>
@@ -148,7 +151,7 @@
     <!-- หน้า 4: เข้าสู่ระบบสำหรับอาจารย์ / แอดมิน -->
     <div id="screenLogin" class="hidden card login-box">
       <h2 style="color:#38bdf8;">เข้าสู่ระบบดูตารางคะแนน</h2>
-      <p>เฉพาะอาจารย์หรือแอดมินที่ทราบรหัสผ่านเท่านั้นจึงจะเข้าดูข้อมูลคะแนนได้</p>
+      <p>เฉพาะอาจารย์หรือแอดมินที่ทราบรหัสผ่านเท่านั้นจึงจะเข้าดูและตรวจสอบข้อมูลคะแนนได้</p>
       <div style="margin-bottom:12px;">
         <label>รหัสผ่านแอดมิน</label>
         <input id="adminPassInput" type="password" placeholder="กรอกรหัสผ่าน" />
@@ -165,15 +168,27 @@
       <div class="header" style="margin-bottom:14px;">
         <div>
           <h2 style="color:#38bdf8;margin:0;">ตารางคะแนนผู้เล่นทั้งหมด</h2>
-          <div id="scoresSubText" style="font-size:12px;color:#94a3b8;">โหมดอาจารย์ / แอดมิน</div>
+          <div id="scoresSubText" style="font-size:12px;color:#94a3b8;">โหมดอาจารย์ / แอดมิน • ตรวจสอบข้อมูลจาก Google Sheets</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button type="button" id="btnRefreshScores" class="btn-dark">รีเฟรช</button>
+          <button type="button" id="btnRefreshScores" class="btn-primary">ดึงจาก Google Sheets</button>
+          <a id="btnOpenSheetLink" class="btn-dark btn-link" href="https://docs.google.com/spreadsheets/" target="_blank" rel="noopener noreferrer">เปิด Google Sheets</a>
           <button type="button" id="btnExportAllCsv" class="btn-green">ส่งออกทั้งหมด (.CSV)</button>
           <button type="button" id="btnClearScores" class="btn-danger">ล้างทั้งหมด</button>
           <button type="button" id="btnAdminLogout" class="btn-dark">ออกจากระบบ</button>
         </div>
       </div>
+
+      <div class="summary-bar">
+        <div style="flex:1;min-width:220px;">
+          <input id="scoreSearchInput" type="text" placeholder="ค้นหาเพื่อตรวจสอบ: ชื่อ, ชั้นเรียน หรือเลขที่..." />
+        </div>
+        <div class="stats-pills">
+          <span id="statCount" class="pill">ผู้เล่น: 0 คน</span>
+          <span id="statAvg" class="pill">คะแนนเฉลี่ย: 0.0</span>
+        </div>
+      </div>
+
       <div style="overflow-x:auto;border:1px solid #1e293b;border-radius:12px;">
         <table>
           <thead>
@@ -246,7 +261,6 @@
         const script = document.createElement("script");
         let done = false;
 
-        // ส่งคำสั่งผ่าน beacon/fetch สำรองควบคู่กันสำหรับคำสั่งเพิ่ม/ลบ/ล้าง
         if (params.action === "add" || params.action === "delete" || params.action === "clear") {
           try {
             fetch(url, { mode: "no-cors", keepalive: true }).catch(() => {});
@@ -259,7 +273,7 @@
           delete window[cbName];
           script.remove();
           resolve({ ok: params.action === "add", fallbackSent: params.action === "add" });
-        }, 7000);
+        }, 8000);
 
         window[cbName] = (res) => {
           if (done) return;
@@ -514,17 +528,45 @@
       });
     }
 
+    function updateStatsBar(list) {
+      const countEl = document.getElementById("statCount");
+      const avgEl = document.getElementById("statAvg");
+      if (!list || list.length === 0) {
+        countEl.textContent = "ผู้เล่น: 0 คน";
+        avgEl.textContent = "คะแนนเฉลี่ย: 0.0";
+        return;
+      }
+      const sum = list.reduce((acc, item) => acc + Number(item.score || 0), 0);
+      const avg = (sum / list.length).toFixed(1);
+      countEl.textContent = `ผู้เล่น: ${list.length} คน`;
+      avgEl.textContent = `คะแนนเฉลี่ย: ${avg}`;
+    }
+
     function paintScoresRows(list) {
-      latestScoresCache = list;
+      latestScoresCache = Array.isArray(list) ? list : [];
+      const keyword = (document.getElementById("scoreSearchInput").value || "").trim().toLowerCase();
+
+      const filtered = latestScoresCache.filter((r) => {
+        if (!keyword) return true;
+        return (
+          String(r.name || "").toLowerCase().includes(keyword) ||
+          String(r.className || "").toLowerCase().includes(keyword) ||
+          String(r.no || "").toLowerCase().includes(keyword)
+        );
+      });
+
+      updateStatsBar(filtered);
+
       const tbody = document.getElementById("scoresTableBody");
       tbody.innerHTML = "";
 
-      if (!list || list.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">ยังไม่มีคะแนนที่บันทึกไว้</td></tr>`;
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">ไม่พบข้อมูลคะแนนที่ตรงกับการตรวจสอบ</td></tr>`;
         return;
       }
 
-      list.forEach((r, idx) => {
+      filtered.forEach((r, idx) => {
+        const realIdx = latestScoresCache.indexOf(r);
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>${idx + 1}</td>
@@ -533,9 +575,9 @@
           <td>${r.no}</td>
           <td style="color:#38bdf8;font-weight:700;">${r.score} / ${r.total}</td>
           <td style="color:#94a3b8;font-size:12px;">${r.time}</td>
-          <td><button type="button" class="btn-trash" title="ลบรายการนี้" data-idx="${idx}">🗑️</button></td>
+          <td><button type="button" class="btn-trash" title="ลบรายการนี้" data-idx="${realIdx}">🗑️</button></td>
         `;
-        tr.querySelector(".btn-trash").addEventListener("click", () => deleteScoreByIndex(idx));
+        tr.querySelector(".btn-trash").addEventListener("click", () => deleteScoreByIndex(realIdx));
         tbody.appendChild(tr);
       });
     }
@@ -548,14 +590,15 @@
 
       const subText = document.getElementById("scoresSubText");
       const tbody = document.getElementById("scoresTableBody");
+      subText.textContent = "กำลังดึงข้อมูลล่าสุดจาก Google Sheets...";
       tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">กำลังดึงข้อมูลคะแนนจาก Google Sheets...</td></tr>`;
 
       const res = await callSheetApi({ action: "list" });
       if (res && res.ok && Array.isArray(res.data)) {
-        subText.textContent = "โหมดอาจารย์ / แอดมิน • เชื่อมต่อ Google Sheets แล้ว";
+        subText.textContent = `โหมดอาจารย์ / แอดมิน • ดึงข้อมูลสดจาก Google Sheets แล้ว (${new Date().toLocaleTimeString("th-TH")})`;
         paintScoresRows(res.data);
       } else {
-        subText.textContent = "โหมดอาจารย์ / แอดมิน • แสดงข้อมูลสำรองในเครื่องนี้";
+        subText.textContent = "โหมดอาจารย์ / แอดมิน • ดึงชีตไม่สำเร็จ จึงแสดงข้อมูลสำรองในเครื่องนี้";
         paintScoresRows(getLocalScores());
       }
     }
@@ -674,6 +717,7 @@
     document.getElementById("btnLoginSubmit").addEventListener("click", submitAdminLogin);
     document.getElementById("btnLoginBack").addEventListener("click", () => switchScreen("home"));
     document.getElementById("btnRefreshScores").addEventListener("click", renderScoresTable);
+    document.getElementById("scoreSearchInput").addEventListener("input", () => paintScoresRows(latestScoresCache));
     document.getElementById("btnAdminLogout").addEventListener("click", () => {
       isAdminLoggedIn = false;
       switchScreen("home");
