@@ -65,7 +65,7 @@
     <!-- หน้า 1: หน้าหลัก & ลงทะเบียน -->
     <div id="screenHome" class="card">
       <h2>เริ่มเล่นเกม</h2>
-      <p>แบบทดสอบ 20 ข้อ (ระดับง่าย, ปานกลาง, ค่อนข้างยาก, ยาก) คละข้อและตัวเลือกทุกครั้ง เล่นจบแล้วบันทึกคะแนนลงตารางผู้เล่นและไฟล์ CSV ได้ทันที</p>
+      <p>แบบทดสอบ 20 ข้อ (ระดับง่าย, ปานกลาง, ค่อนข้างยาก, ยาก) คละข้อและตัวเลือกทุกครั้ง เล่นจบแล้วบันทึกคะแนนรวมทุกเครื่องและส่งออก CSV ได้</p>
 
       <div class="row">
         <div>
@@ -137,7 +137,7 @@
     <div id="screenResult" class="hidden card">
       <h2 style="color:#38bdf8;">สรุปผลคะแนน</h2>
       <div id="resultSummaryText" style="font-size:18px;margin-bottom:8px;"></div>
-      <div style="font-size:13px;color:#34d399;margin-bottom:14px;">บันทึกคะแนนลงระบบเรียบร้อยแล้ว (เข้าดูตารางคะแนนได้เฉพาะอาจารย์/แอดมิน)</div>
+      <div id="syncStatusText" style="font-size:13px;color:#34d399;margin-bottom:14px;">กำลังบันทึกคะแนนไปยังระบบรวม...</div>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
         <button type="button" id="btnDownloadCsv" class="btn-green">ดาวน์โหลดไฟล์คะแนนของฉัน (.CSV)</button>
         <button type="button" id="btnPlayAgain" class="btn-primary">เล่นอีกครั้ง</button>
@@ -165,9 +165,10 @@
       <div class="header" style="margin-bottom:14px;">
         <div>
           <h2 style="color:#38bdf8;margin:0;">ตารางคะแนนผู้เล่นทั้งหมด</h2>
-          <div style="font-size:12px;color:#94a3b8;">โหมดอาจารย์ / แอดมิน</div>
+          <div id="scoresSubText" style="font-size:12px;color:#94a3b8;">โหมดอาจารย์ / แอดมิน</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button type="button" id="btnRefreshScores" class="btn-dark">รีเฟรช</button>
           <button type="button" id="btnExportAllCsv" class="btn-green">ส่งออกทั้งหมด (.CSV)</button>
           <button type="button" id="btnClearScores" class="btn-danger">ล้างทั้งหมด</button>
           <button type="button" id="btnAdminLogout" class="btn-dark">ออกจากระบบ</button>
@@ -193,7 +194,10 @@
   </div>
 
   <script>
+    const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbxF80irw2Xsb2HJ2YVcYcU6FgncYd9A0LETHb9WQuf1c1dEsLpp7nASkyClx8SxPrvo/exec";
     const ADMIN_PASS = "12345";
+    const STORAGE_KEY = "central_tendency_scores_v1";
+    const HOLD_MS = 1200;
 
     const RAW_QUESTIONS = [
       { level: "ระดับง่าย", q: "ค่ากลางชนิดใดที่หาได้จากการนำข้อมูลทุกตัวมารวมกัน แล้วหารด้วยจำนวนข้อมูลทั้งหมด", options: ["มัธยฐาน (Median)", "ค่าเฉลี่ยเลขคณิต (Arithmetic Mean)", "ฐานนิยม (Mode)", "พิสัย (Range)"], answer: 1, exp: "ค่าเฉลี่ยเลขคณิต (x̄) คำนวณจากผลรวมของข้อมูลทั้งหมดหารด้วยจำนวนข้อมูล (∑x / N)" },
@@ -221,9 +225,6 @@
       { level: "ระดับยาก", q: "บริษัทแห่งหนึ่งมีพนักงานชายและหญิงรวม 100 คน เงินเดือนเฉลี่ยของพนักงานทั้งหมดคือ 24,000 บาท โดยพนักงานชายมีเงินเดือนเฉลี่ย 25,000 บาท และพนักงานหญิง 22,500 บาท บริษัทนี้มีพนักงานชายกี่คน", options: ["40 คน", "50 คน", "60 คน", "65 คน"], answer: 2, exp: "ให้ชาย = x คน, หญิง = (100 - x) คน จะได้ 24,000(100) = 25,000x + 22,500(100 - x) → 2,400,000 = 2,250,000 + 2,500x → x = 60 คน" }
     ];
 
-    const STORAGE_KEY = "central_tendency_scores_v1";
-    const HOLD_MS = 1200;
-
     let isAdminLoggedIn = false;
     let activeQuestions = [];
     let currentScreen = "home";
@@ -235,6 +236,45 @@
     let camStarted = false;
     let heldFinger = 0;
     let holdStart = null;
+    let latestScoresCache = [];
+
+    function callSheetApi(params) {
+      return new Promise((resolve) => {
+        const cbName = "cb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+        const query = new URLSearchParams({ ...params, callback: cbName }).toString();
+        const script = document.createElement("script");
+        let done = false;
+
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          delete window[cbName];
+          script.remove();
+          resolve({ ok: false, offline: true });
+        }, 8000);
+
+        window[cbName] = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          delete window[cbName];
+          script.remove();
+          resolve(res || { ok: false });
+        };
+
+        script.onerror = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          delete window[cbName];
+          script.remove();
+          resolve({ ok: false, offline: true });
+        };
+
+        script.src = `${SHEET_API_URL}?${query}`;
+        document.body.appendChild(script);
+      });
+    }
 
     function shuffleArray(arr) {
       const copy = [...arr];
@@ -297,22 +337,15 @@
       }
     }
 
-    function getSavedScores() {
+    function getLocalScores() {
       try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); }
       catch { return []; }
     }
 
-    function saveScoreRecord(record) {
-      const list = getSavedScores();
+    function saveLocalScore(record) {
+      const list = getLocalScores();
       list.unshift(record);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-    }
-
-    function deleteScoreByIndex(idx) {
-      const list = getSavedScores();
-      list.splice(idx, 1);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-      renderScoresTable();
     }
 
     function downloadCSV(rows, filename) {
@@ -417,20 +450,43 @@
       }, 1000);
     }
 
-    function finishGame() {
+    async function finishGame() {
       switchScreen("result");
       const nowStr = new Date().toLocaleString("th-TH");
-      saveScoreRecord({
+      const record = {
         name: player.name,
         className: player.className,
         no: player.no,
         score,
         total: activeQuestions.length,
         time: nowStr
-      });
+      };
 
+      saveLocalScore(record);
       document.getElementById("resultSummaryText").textContent =
         `${player.name} (${player.className} เลขที่ ${player.no}) ได้คะแนน ${score} / ${activeQuestions.length} คะแนน`;
+
+      const statusEl = document.getElementById("syncStatusText");
+      statusEl.textContent = "กำลังส่งคะแนนไปยังระบบรวมทุกเครื่อง...";
+      statusEl.style.color = "#38bdf8";
+
+      const res = await callSheetApi({
+        action: "add",
+        name: record.name,
+        className: record.className,
+        no: record.no,
+        score: record.score,
+        total: record.total,
+        time: record.time
+      });
+
+      if (res && res.ok) {
+        statusEl.textContent = "บันทึกคะแนนขึ้นระบบรวมเรียบร้อยแล้ว (เห็นได้ทุกเครื่อง)";
+        statusEl.style.color = "#34d399";
+      } else {
+        statusEl.textContent = "บันทึกในเครื่องแล้ว (หากเชื่อมต่อชีตไม่สำเร็จ ให้ตรวจสอบสิทธิ์ Web app เป็น Anyone)";
+        statusEl.style.color = "#fbbf24";
+      }
 
       const choices = ["ก.", "ข.", "ค.", "ง."];
       const listEl = document.getElementById("reviewList");
@@ -450,17 +506,12 @@
       });
     }
 
-    function renderScoresTable() {
-      if (!isAdminLoggedIn) {
-        switchScreen("login");
-        return;
-      }
-
+    function paintScoresRows(list) {
+      latestScoresCache = list;
       const tbody = document.getElementById("scoresTableBody");
-      const list = getSavedScores();
       tbody.innerHTML = "";
 
-      if (list.length === 0) {
+      if (!list || list.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">ยังไม่มีคะแนนที่บันทึกไว้</td></tr>`;
         return;
       }
@@ -479,6 +530,42 @@
         tr.querySelector(".btn-trash").addEventListener("click", () => deleteScoreByIndex(idx));
         tbody.appendChild(tr);
       });
+    }
+
+    async function renderScoresTable() {
+      if (!isAdminLoggedIn) {
+        switchScreen("login");
+        return;
+      }
+
+      const subText = document.getElementById("scoresSubText");
+      const tbody = document.getElementById("scoresTableBody");
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">กำลังดึงข้อมูลคะแนนจากทุกเครื่อง...</td></tr>`;
+
+      const res = await callSheetApi({ action: "list" });
+      if (res && res.ok && Array.isArray(res.data)) {
+        subText.textContent = "โหมดอาจารย์ / แอดมิน • เชื่อมต่อข้อมูลรวมจากทุกเครื่องแล้ว";
+        paintScoresRows(res.data);
+      } else {
+        subText.textContent = "โหมดอาจารย์ / แอดมิน • แสดงข้อมูลสำรองในเครื่องนี้";
+        paintScoresRows(getLocalScores());
+      }
+    }
+
+    async function deleteScoreByIndex(idx) {
+      await callSheetApi({ action: "delete", index: idx });
+      const local = getLocalScores();
+      if (local[idx]) {
+        local.splice(idx, 1);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(local));
+      }
+      renderScoresTable();
+    }
+
+    async function clearAllScores() {
+      await callSheetApi({ action: "clear" });
+      localStorage.removeItem(STORAGE_KEY);
+      renderScoresTable();
     }
 
     function countUpFingers(landmarks) {
@@ -578,6 +665,7 @@
     document.getElementById("btnPlayAgain").addEventListener("click", () => switchScreen("home"));
     document.getElementById("btnLoginSubmit").addEventListener("click", submitAdminLogin);
     document.getElementById("btnLoginBack").addEventListener("click", () => switchScreen("home"));
+    document.getElementById("btnRefreshScores").addEventListener("click", renderScoresTable);
     document.getElementById("btnAdminLogout").addEventListener("click", () => {
       isAdminLoggedIn = false;
       switchScreen("home");
@@ -595,16 +683,13 @@
     });
 
     document.getElementById("btnExportAllCsv").addEventListener("click", () => {
-      const list = getSavedScores();
+      const list = latestScoresCache.length > 0 ? latestScoresCache : getLocalScores();
       const rows = [["ชื่อ", "ชั้นเรียน", "เลขที่", "คะแนน", "คะแนนเต็ม", "เวลา"]];
       list.forEach((r) => rows.push([r.name, r.className, r.no, r.score, r.total, r.time]));
       downloadCSV(rows, "คะแนนรวมทั้งหมด.csv");
     });
 
-    document.getElementById("btnClearScores").addEventListener("click", () => {
-      localStorage.removeItem(STORAGE_KEY);
-      renderScoresTable();
-    });
+    document.getElementById("btnClearScores").addEventListener("click", clearAllScores);
   </script>
 </body>
 </html>
